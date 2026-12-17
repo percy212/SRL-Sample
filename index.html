@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>SRL Result Visualizer</title>
+    <!-- sampled_srl.js 로드 -->
+    <script src="sampled_srl.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 20px;
+            background-color: #f8f9fa;
+            color: #1e293b;
+        }
+        h1 {
+            color: #0f172a;
+        }
+        .controls {
+            background: #ffffff;
+            padding: 15px 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.06);
+            margin-bottom: 20px;
+            display: flex;
+            gap: 20px;
+            align-items: center;
+        }
+        label {
+            font-weight: bold;
+            margin-right: 8px;
+        }
+        select {
+            padding: 8px 12px;
+            border-radius: 4px;
+            border: 1px solid #cbd5e1;
+            font-size: 14px;
+        }
+        .card {
+            background: #ffffff;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 25px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.06);
+        }
+        .card-header {
+            font-size: 14px;
+            font-weight: bold;
+            color: #64748b;
+            margin-bottom: 12px;
+            border-bottom: 1px solid #f1f5f9;
+            padding-bottom: 6px;
+        }
+        .sentence-box {
+            line-height: 2.8;
+            font-size: 18px;
+            padding: 10px 0;
+            word-wrap: break-word;
+        }
+
+        /* ----- 핵심: 형광펜 중첩 및 Span 연결 스타일 ----- */
+        .token-container {
+            display: inline-block;
+            position: relative;
+            vertical-align: baseline;
+        }
+
+        /* 연속된 Role Span을 하나로 잇는 컨테이너 */
+        .role-span {
+            display: inline-block;
+            position: relative;
+            /* 형광펜처럼 색상이 진짜로 합성(Multiply)되는 핵심 CSS */
+            mix-blend-mode: multiply; 
+        }
+
+        .role-span.span-single {
+            border-radius: 4px;
+            margin: 0 3px;
+        }
+        .role-span.span-start {
+            border-top-left-radius: 4px;
+            border-bottom-left-radius: 4px;
+            margin-left: 3px;
+            margin-right: 0;
+        }
+        .role-span.span-middle {
+            border-radius: 0;
+            margin: 0;
+        }
+        .role-span.span-end {
+            border-top-right-radius: 4px;
+            border-bottom-right-radius: 4px;
+            margin-left: 0;
+            margin-right: 3px;
+        }
+
+        .token-text {
+            display: inline-block;
+            padding: 3px 5px;
+            position: relative;
+            z-index: 1;
+        }
+
+        /* Frame 밑줄 스타일 (굵은 이중/단일 밑줄로 명확히 인지) */
+        .is-frame {
+            font-weight: bold;
+            text-decoration-line: underline;
+            text-decoration-style: double; /* 이중 밑줄 */
+            text-decoration-thickness: 2.5px;
+            text-underline-offset: 4px;
+        }
+
+        /* Hover Tooltip */
+        .token-container[data-tooltip]:hover::after {
+            content: attr(data-tooltip);
+            position: absolute;
+            bottom: 130%;
+            left: 50%;
+            transform: translateX(-50%);
+            background-color: #0f172a;
+            color: #ffffff;
+            padding: 6px 10px;
+            border-radius: 6px;
+            font-size: 12px;
+            white-space: nowrap;
+            z-index: 1000;
+            box-shadow: 0px 4px 10px rgba(0,0,0,0.2);
+            font-weight: normal;
+            pointer-events: none;
+        }
+
+        /* 범례 (Legend) */
+        .frame-legend {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 15px;
+            padding-top: 12px;
+            border-top: 1px dashed #e2e8f0;
+            font-size: 13px;
+        }
+        .legend-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .legend-color-box {
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            display: inline-block;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>SRL Visualizer</h1>
+
+    <div class="controls">
+        <div>
+            <label for="datasetSelect">Dataset:</label>
+            <select id="datasetSelect" onchange="render()"></select>
+        </div>
+        <div>
+            <label for="engineSelect">Engine:</label>
+            <select id="engineSelect" onchange="render()"></select>
+        </div>
+        <div>
+            <label for="schemaSelect">Schema:</label>
+            <select id="schemaSelect" onchange="render()"></select>
+        </div>
+    </div>
+
+    <div id="container"></div>
+
+    <script>
+        const DATASETS = ["NN5_Daily", "Australian_Electricity", "Tourism_Monthly", "Traffic", "ETTh1", "ETTh2", "ETTm1", "ETTm2"];
+
+        // sample의 dataset 판별: sample.dataset 필드가 있으면 그것을, 없으면 KEY 문자열에 dataset 이름이 포함되는지로 판단
+        function matchDataset(key, sample, ds) {
+            if (ds === 'ALL') return true;
+            if (sample.dataset) return sample.dataset === ds;
+            return key.toLowerCase().includes(ds.toLowerCase());
+        }
+
+        // Frame별 고유 형광펜 색상 (투명도 포함)
+        // mix-blend-mode: multiply와 결합하면 겹친 부위가 자연스럽게 덧칠해집니다.
+        function getFrameColor(index) {
+            const colors = [
+                { bg: 'rgba(254, 240, 138, 0.75)', border: '#eab308', name: 'Yellow' },  // Yellow
+                { bg: 'rgba(186, 230, 253, 0.75)', border: '#0284c7', name: 'Sky' },     // Sky Blue
+                { bg: 'rgba(254, 205, 211, 0.75)', border: '#f43f5e', name: 'Rose' },    // Rose
+                { bg: 'rgba(187, 247, 208, 0.75)', border: '#16a34a', name: 'Green' },   // Green
+                { bg: 'rgba(233, 213, 255, 0.75)', border: '#9333ea', name: 'Purple' },  // Purple
+                { bg: 'rgba(254, 215, 170, 0.75)', border: '#ea580c', name: 'Orange' }   // Orange
+            ];
+            return colors[index % colors.length];
+        }
+
+        window.onload = function() {
+            if (typeof srlData === 'undefined') {
+                document.getElementById('container').innerHTML = 
+                    `<p style="color:red;">sampled_srl.js 파일이 없습니다. json 상단에 'const srlData = ' 구문 추가 후 .js로 변경했는지 확인해주세요.</p>`;
+                return;
+            }
+            initDropdowns();
+            render();
+        };
+
+        function initDropdowns() {
+            const engines = new Set();
+            const schemas = new Set();
+
+            Object.values(srlData).forEach(item => {
+                Object.keys(item).forEach(engine => {
+                    engines.add(engine);
+                    const engineObj = item[engine];
+                    if (engineObj && engineObj.annotations) {
+                        engineObj.annotations.forEach(ann => {
+                            Object.keys(ann).forEach(key => {
+                                if (key !== 'tokenIndex') schemas.add(key);
+                            });
+                        });
+                    }
+                });
+            });
+
+            const engineSelect = document.getElementById('engineSelect');
+            engines.forEach(eng => {
+                const opt = document.createElement('option');
+                opt.value = eng;
+                opt.textContent = eng;
+                engineSelect.appendChild(opt);
+            });
+
+            const schemaSelect = document.getElementById('schemaSelect');
+            schemas.forEach(sch => {
+                const opt = document.createElement('option');
+                opt.value = sch;
+                opt.textContent = sch;
+                schemaSelect.appendChild(opt);
+            });
+
+            const datasetSelect = document.getElementById('datasetSelect');
+            ['ALL', ...DATASETS].forEach(ds => {
+                const opt = document.createElement('option');
+                opt.value = ds;
+                opt.textContent = ds === 'ALL' ? 'All datasets' : ds;
+                datasetSelect.appendChild(opt);
+            });
+
+            if (engines.has('invero')) engineSelect.value = 'invero';
+            if (schemas.has('verbatlas')) schemaSelect.value = 'verbatlas';
+        }
+
+        function render() {
+            const selectedDataset = document.getElementById('datasetSelect').value;
+            const selectedEngine = document.getElementById('engineSelect').value;
+            const selectedSchema = document.getElementById('schemaSelect').value;
+            const container = document.getElementById('container');
+            container.innerHTML = '';
+            let displayIndex = 0;
+
+            Object.entries(srlData).forEach(([key, sample]) => {
+                if (!matchDataset(key, sample, selectedDataset)) return;
+                
+                const engineData = sample[selectedEngine];
+                if (!engineData || !engineData.tokens) return;
+
+                const tokens = engineData.tokens;
+                const annotations = engineData.annotations || [];
+
+                // Token 매핑용 배열
+                const tokenMap = tokens.map((t, idx) => ({
+                    text: t.rawText,
+                    index: idx,
+                    frames: [],  // 이 토큰이 Frame(Predicate) 역할을 하는지
+                    roles: []    // 이 토큰이 속한 Role 정보들
+                }));
+
+                const frameList = [];
+                let roleCount = 0;
+
+                annotations.forEach((ann) => {
+                    const schemaData = ann[selectedSchema];
+                    if (!schemaData) return;
+
+                    const frameName = schemaData.frameName || 'PREDICATE';
+                    if (String(frameName).trim() === '_') return; 
+                    const frameIdx = frameList.length;
+                    frameList.push({
+                        frameName: frameName,
+                        predIdx: ann.tokenIndex,
+                        predText: tokens[ann.tokenIndex] ? tokens[ann.tokenIndex].rawText : ''
+                    });
+
+                    // 1. Frame(Predicate) 등록 -> 밑줄 표시용
+                    const predIdx = ann.tokenIndex;
+                    if (tokenMap[predIdx]) {
+                        tokenMap[predIdx].frames.push({
+                            frameIdx: frameIdx,
+                            frameName: frameName
+                        });
+                    }
+
+                    // 2. Role Arguments 등록 -> 형광팬 배경색용
+                    if (schemaData.roles) {
+                        schemaData.roles.forEach(r => {
+                            roleCount++;
+                            const [start, end] = r.span;
+                            const length = end - start;
+
+                            for (let i = start; i < end; i++) {
+                                if (tokenMap[i]) {
+                                    let spanPos = 'single';
+                                    if (length > 1) {
+                                        if (i === start) spanPos = 'start';
+                                        else if (i === end - 1) spanPos = 'end';
+                                        else spanPos = 'middle';
+                                    }
+
+                                    tokenMap[i].roles.push({
+                                        frameIdx: frameIdx,
+                                        frameName: frameName,
+                                        predText: frameList[frameIdx].predText,
+                                        roleName: r.role,
+                                        spanPos: spanPos
+                                    });
+                                }
+                            }
+                        });
+                    }
+                });
+
+                // Card 생성
+                const card = document.createElement('div');
+                card.className = 'card';
+
+                const header = document.createElement('div');
+                header.className = 'card-header';
+                displayIndex++;
+                header.textContent = `#${displayIndex}  |  KEY: ${key}  |  Roles: ${roleCount}`;
+                card.appendChild(header);
+
+                const sentenceBox = document.createElement('div');
+                sentenceBox.className = 'sentence-box';
+
+                // 토큰 렌더링
+                tokenMap.forEach(t => {
+                    const containerSpan = document.createElement('span');
+                    containerSpan.className = 'token-container';
+
+                    const tooltips = [];
+
+                    // 1. Frame 밑줄 처리
+                    if (t.frames.length > 0) {
+                        t.frames.forEach(f => {
+                            tooltips.push(`[Frame] ${f.frameName}`);
+                        });
+                    }
+
+                    // 2. Role 형광펜 중첩 처리 (중첩 수만큼 DOM을 중첩하여 Multiply 적용)
+                    let currentWrapper = containerSpan;
+
+                    if (t.roles.length > 0) {
+                        t.roles.forEach(r => {
+                            const color = getFrameColor(r.frameIdx);
+                            tooltips.push(`Role: ${r.roleName} (${r.frameName} / ${r.predText})`);
+
+                            const roleSpan = document.createElement('span');
+                            roleSpan.className = `role-span span-${r.spanPos}`;
+                            roleSpan.style.backgroundColor = color.bg;
+
+                            currentWrapper.appendChild(roleSpan);
+                            currentWrapper = roleSpan; // 다음 겹치는 형광펜을 안쪽에 중첩
+                        });
+                    }
+
+                    // 실제 텍스트 Span
+                    const textSpan = document.createElement('span');
+                    textSpan.className = 'token-text';
+                    textSpan.textContent = t.text;
+
+                    if (t.frames.length > 0) {
+                        textSpan.classList.add('is-frame');
+                        // Frame 밑줄 색상은 해당 Frame의 진한 대표 색상으로 설정
+                        textSpan.style.textDecorationColor = getFrameColor(t.frames[0].frameIdx).border;
+                    }
+
+                    currentWrapper.appendChild(textSpan);
+
+                    if (tooltips.length > 0) {
+                        containerSpan.setAttribute('data-tooltip', tooltips.join(' | '));
+                    }
+
+                    sentenceBox.appendChild(containerSpan);
+                });
+
+                card.appendChild(sentenceBox);
+
+                // 하단 Frame 범례(Legend)
+                if (frameList.length > 0) {
+                    const legendContainer = document.createElement('div');
+                    legendContainer.className = 'frame-legend';
+                    
+                    frameList.forEach((f, fIdx) => {
+                        const color = getFrameColor(fIdx);
+                        const item = document.createElement('div');
+                        item.className = 'legend-item';
+
+                        item.innerHTML = `
+                            <span class="legend-color-box" style="background-color: ${color.bg}; border: 1px solid ${color.border};"></span>
+                            <span style="font-weight: 600;"><span style="text-decoration: underline; text-decoration-color: ${color.border};">Frame ${fIdx + 1}</span>: 
+                            <span style="font-weight: normal; color: #64748b;">${f.predText}</span>(${f.frameName})
+                            </span>
+                        `;
+                        legendContainer.appendChild(item);
+                    });
+                    
+                    card.appendChild(legendContainer);
+                }
+
+                container.appendChild(card);
+            });
+        }
+    </script>
+</body>
+</html>
